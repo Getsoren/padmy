@@ -6,13 +6,13 @@ from padmy.db import FKConstraint
 from padmy.fk_diamonds import FKDiamond, find_fk_diamonds, parse_ignore
 
 
-def _fk(name: str, table: str, cols: list[str], target: str) -> FKConstraint:
+def _fk(name: str, table: str, cols: list[str], target: str, refs: list[str] | None = None) -> FKConstraint:
     return FKConstraint(
         column_names=cols,
         constraint_name=name,
         foreign_schema="s",
         foreign_table=target,
-        foreign_column_names=["id"] * len(cols),
+        foreign_column_names=refs or ["id"] * len(cols),
         table=table,
         schema="s",
     )
@@ -23,6 +23,20 @@ _BASE = [
     _fk("lines_article_fkey", "lines", ["article_id"], "articles"),
     _fk("lines_grid_fkey", "lines", ["grid_id"], "grids"),
 ]
+
+
+_ORDER_PATHS = [
+    _fk("order_lines_invoice_fkey", "order_lines", ["invoice_id"], "invoices"),
+    _fk("order_lines_shipment_fkey", "order_lines", ["shipment_id"], "shipments"),
+    _fk("invoices_order_fkey", "invoices", ["order_id"], "orders"),
+    _fk("shipments_order_fkey", "shipments", ["order_id"], "orders"),
+]
+_ORDER_PAIR = FKDiamond(
+    "s.order_lines",
+    "s.orders",
+    ("order_lines_invoice_fkey", "invoices_order_fkey"),
+    ("order_lines_shipment_fkey", "shipments_order_fkey"),
+)
 
 
 @pytest.mark.parametrize(
@@ -96,21 +110,91 @@ _BASE = [
         ),
         pytest.param(
             [
-                _fk("bill_items_bill_fkey", "bill_items", ["bill_id"], "bills"),
-                _fk("bill_items_event_fkey", "bill_items", ["event_id"], "events"),
-                _fk("bills_booking_fkey", "bills", ["booking_id"], "bookings"),
-                _fk("events_booking_fkey", "events", ["booking_id"], "bookings"),
-                _fk("bookings_contract_fkey", "bookings", ["contract_id"], "contracts"),
+                _fk("order_lines_invoice_fkey", "order_lines", ["invoice_id"], "invoices"),
+                _fk("order_lines_shipment_fkey", "order_lines", ["shipment_id"], "shipments"),
+                _fk("invoices_order_fkey", "invoices", ["order_id"], "orders"),
+                _fk("shipments_order_fkey", "shipments", ["order_id"], "orders"),
+                _fk("orders_customer_fkey", "orders", ["customer_id"], "customers"),
             ],
             [
                 FKDiamond(
-                    "s.bill_items",
-                    "s.bookings",
-                    ("bill_items_bill_fkey", "bills_booking_fkey"),
-                    ("bill_items_event_fkey", "events_booking_fkey"),
+                    "s.order_lines",
+                    "s.orders",
+                    ("order_lines_invoice_fkey", "invoices_order_fkey"),
+                    ("order_lines_shipment_fkey", "shipments_order_fkey"),
                 )
             ],
             id="only the first meeting point",
+        ),
+        pytest.param(
+            [
+                *_ORDER_PATHS,
+                _fk(
+                    "order_lines_invoice_order_fkey",
+                    "order_lines",
+                    ["invoice_id", "order_id"],
+                    "invoices",
+                    ["id", "order_id"],
+                ),
+                _fk(
+                    "order_lines_shipment_order_fkey",
+                    "order_lines",
+                    ["shipment_id", "order_id"],
+                    "shipments",
+                    ["id", "order_id"],
+                ),
+            ],
+            [],
+            id="a column copied into a constraint on each side pins both paths",
+        ),
+        pytest.param(
+            [
+                *_ORDER_PATHS,
+                _fk(
+                    "order_lines_invoice_order_fkey",
+                    "order_lines",
+                    ["invoice_id", "order_id"],
+                    "invoices",
+                    ["id", "order_id"],
+                ),
+                _fk(
+                    "order_lines_shipment_order_fkey",
+                    "order_lines",
+                    ["shipment_id", "order_id"],
+                    "shipments",
+                    ["id", "order_id"],
+                ),
+                _fk(
+                    "order_lines_invoice_closed_fkey",
+                    "order_lines",
+                    ["invoice_id", "is_closed"],
+                    "invoices",
+                    ["id", "is_closed"],
+                ),
+            ],
+            [],
+            id="a constraint pinning the same row shares the copy",
+        ),
+        pytest.param(
+            [
+                *_ORDER_PATHS,
+                _fk(
+                    "order_lines_invoice_tenant_fkey",
+                    "order_lines",
+                    ["invoice_id", "tenant_id"],
+                    "invoices",
+                    ["id", "tenant_id"],
+                ),
+                _fk(
+                    "order_lines_shipment_tenant_fkey",
+                    "order_lines",
+                    ["shipment_id", "tenant_id"],
+                    "shipments",
+                    ["id", "tenant_id"],
+                ),
+            ],
+            [_ORDER_PAIR],
+            id="a copied column the paths do not continue through pins nothing",
         ),
     ],
 )

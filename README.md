@@ -304,7 +304,7 @@ a copy of production to get realistic durations. The command fails when a migrat
 acknowledging it in its header:
 
 ```sql
--- Rewrites: booking_items is small, run outside peak hours
+-- Rewrites: order_lines is small, run outside peak hours
 ```
 
 ## 5. Comparing databases schemas
@@ -320,15 +320,17 @@ If differences are found, the command will output the differences between the tw
 ## 6. Finding FK diamonds
 
 Two foreign-key paths that leave one table and meet at another can point to two different rows of it, unless a
-column (`tenant_id`, `article_id`…) is part of both first constraints, or one constraint into the first table of
-either path holds a column of each (`(booking_item_id, booking_id)` into `booking_items`). A tie through a chain of
+column (`tenant_id`…) is part of both first constraints, or one constraint into the first table of either path holds
+a column of each (`(line_id, order_id)` into `lines`), or a column copied into a constraint on each side pins both
+second hops to the same row (`order_id` in `(invoice_id, order_id)` into `invoices` and in `(shipment_id, order_id)`
+into `shipments`, both reaching `orders.id`). Any other tie through a chain of
 constraints is not followed. `fk-diamonds` lists those pairs, the first meeting point only:
 
 ```bash
-uvx padmy fk-diamonds --db soren --schemas general_fra billing_fra
-# billing_fra.bill_items>general_fra.bookings
-#   1: bill_items_bill_id_fkey → bills_booking_id_fkey
-#   2: bill_items_booking_id_fkey
+uvx padmy fk-diamonds --db app --schemas public billing
+# billing.invoice_lines>public.orders
+#   1: invoice_lines_invoice_id_fkey → invoices_order_id_fkey
+#   2: invoice_lines_order_id_fkey
 ```
 
 It exits 1 when a pair is found. Pairs you accept (two different users on `created_by` and `closed_by`) go in an
@@ -336,8 +338,8 @@ ignore file, one `schema.table>schema.meets_at` per line, `#` for comments. To s
 the current pairs once, then run with the file so only new ones fail:
 
 ```bash
-uvx padmy fk-diamonds --db soren --schemas general_fra --write-ignore fk-diamonds.ignore
-uvx padmy fk-diamonds --db soren --schemas general_fra --ignore-file fk-diamonds.ignore
+uvx padmy fk-diamonds --db app --schemas public --write-ignore fk-diamonds.ignore
+uvx padmy fk-diamonds --db app --schemas public --ignore-file fk-diamonds.ignore
 ```
 
 It only follows foreign keys: a reference kept in JSON, or a CHECK that ties both paths, is not seen.
