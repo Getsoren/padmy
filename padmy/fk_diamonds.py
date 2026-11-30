@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 
 from padmy.db import FKConstraint
@@ -27,10 +27,10 @@ class _Route:
     tables: tuple[str, ...]  # tables passed through, the target excluded
 
 
-def _routes(first: FKConstraint, edges: dict[str, list[FKConstraint]], max_depth: int) -> dict[str, _Route]:
-    """Shortest route from `first` to every table it reaches, at most `max_depth` hops."""
-    best = {first.foreign_full_name: _Route((first.constraint_name,), ())}
-    frontier = [(first.foreign_full_name, best[first.foreign_full_name], {first.full_name, first.foreign_full_name})]
+def _routes(first: FKConstraint, edges: dict[str, list[FKConstraint]], max_depth: int) -> dict[str, list[_Route]]:
+    """Every route from `first` to every table it reaches without passing a table twice, shortest first."""
+    out = {first.foreign_full_name: [_Route((first.constraint_name,), ())]}
+    frontier = [(first.foreign_full_name, out[first.foreign_full_name][0], {first.full_name, first.foreign_full_name})]
     for _ in range(max_depth - 1):
         nxt = []
         for table, route, seen in frontier:
@@ -39,10 +39,10 @@ def _routes(first: FKConstraint, edges: dict[str, list[FKConstraint]], max_depth
                 if target in seen:
                     continue
                 new_route = _Route((*route.constraints, fk.constraint_name), (*route.tables, table))
-                best.setdefault(target, new_route)
+                out.setdefault(target, []).append(new_route)
                 nxt.append((target, new_route, seen | {target}))
         frontier = nxt
-    return best
+    return out
 
 
 def _tied(fk_a: FKConstraint, fk_b: FKConstraint, fks: Sequence[FKConstraint]) -> bool:
@@ -57,18 +57,79 @@ def _tied(fk_a: FKConstraint, fk_b: FKConstraint, fks: Sequence[FKConstraint]) -
     )
 
 
-def find_fk_diamonds(fks: Sequence[FKConstraint], max_depth: int = 4) -> list[FKDiamond]:
-    """Pairs of FK paths from one table that first meet at another, their first constraints sharing no column.
+def _same_row(
+    fk: FKConstraint, fks: Sequence[FKConstraint], not_null: Set[str], keys: Set[frozenset[str]]
+) -> list[FKConstraint]:
+    """`fk` and the constraints from its table that always point to the same row as it.
 
-    Such paths can point to two different rows of the table they meet at: nothing in the schema
-    makes them agree unless a column (tenant_id, article_id…) is part of both first constraints, or a
-    constraint into the first table of either path holds a column of each (e.g. `(booking_item_id, booking_id)`
-    into `booking_items` ties `booking_id` and `booking_item_id`). A tie through a chain of constraints is
-    not followed: such pairs are still reported. Only the first meeting point is reported, one pair per
-    (table, meets_at); self-references are skipped.
+    The columns they share with `fk` reference a whole key of the target (`keys`: the column lists foreign keys
+    reference, as Postgres only accepts a foreign key to a unique key). Their other columns are NOT NULL, since a
+    composite foreign key holding a NULL is not checked (`MATCH SIMPLE`).
     """
+    pairs = set(zip(fk.column_names, fk.foreign_column_names))
+    out = [fk]
+    for other in fks:
+        if other is fk or other.foreign_full_name != fk.foreign_full_name:
+            continue
+        shared = pairs & set(zip(other.column_names, other.foreign_column_names))
+        refs = {ref for _, ref in shared}
+        if not any(refs >= key for key in keys):
+            continue
+        if set(other.column_names) - set(fk.column_names) <= not_null:
+            out.append(other)
+    return out
+
+
+_Symbols = dict[str, set[str]]  # column of the row reached -> source columns it always equals
+
+
+def _walk(
+    route: _Route,
+    source: str,
+    by_name: dict[tuple[str, str], FKConstraint],
+    edges: dict[str, list[FKConstraint]],
+    not_null: Mapping[str, Set[str]],
+    keys: Mapping[str, Set[frozenset[str]]],
+) -> _Symbols:
+    """Columns of the row a route reaches that always equal a column of the source row."""
+    table, known = source, None
+    for name in route.constraints:
+        fk = by_name[(table, name)]
+        nxt: _Symbols = defaultdict(set)
+        for pinned in _same_row(fk, edges[table], not_null.get(table, set()), keys[fk.foreign_full_name]):
+            for col, ref in zip(pinned.column_names, pinned.foreign_column_names):
+                nxt[ref] |= {col} if known is None else known.get(col, set())
+        table, known = fk.foreign_full_name, nxt
+    return known or {}
+
+
+def _tied_at(known_a: _Symbols, known_b: _Symbols, keys: Set[frozenset[str]]) -> bool:
+    """Whether both routes land the same source columns on every column of one key of the table they meet at."""
+    return any(all(known_a.get(col, set()) & known_b.get(col, set()) for col in key) for key in keys)
+
+
+def find_fk_diamonds(
+    fks: Sequence[FKConstraint], max_depth: int = 4, not_null: Mapping[str, Set[str]] | None = None
+) -> list[FKDiamond]:
+    """Pairs of FK paths from one table that first meet at another without being tied to the same row there.
+
+    Two paths are tied when a column is part of both first constraints (`tenant_id`…), when a constraint into the
+    first table of either path holds a column of each (`(line_id, order_id)` into `lines`), or when following
+    every route both land the same source columns on a whole key of the meeting table. The walk carries a source
+    column through the foreign keys of the path and through the constraints pinning the same row as them
+    (`order_id` in `(invoice_id, order_id)` into `invoices` and in `(shipment_id, order_id)` into `shipments`, both
+    reaching `orders.id`). Such a constraint only counts when its extra columns are NOT NULL: `not_null` maps a
+    table to them, and without it the walk only follows the path's own constraints. A tie through a constraint off
+    both paths is not followed: such pairs are still reported. Only the first meeting point is reported, one pair
+    per (table, meets_at); self-references are skipped.
+    """
+    not_null = not_null or {}
     edges: dict[str, list[FKConstraint]] = defaultdict(list)
+    by_name: dict[tuple[str, str], FKConstraint] = {}
+    keys: dict[str, set[frozenset[str]]] = defaultdict(set)  # column lists foreign keys reference: unique keys
     for fk in fks:
+        by_name[(fk.full_name, fk.constraint_name)] = fk
+        keys[fk.foreign_full_name].add(frozenset(fk.foreign_column_names))
         if fk.full_name != fk.foreign_full_name:
             edges[fk.full_name].append(fk)
 
@@ -76,20 +137,33 @@ def find_fk_diamonds(fks: Sequence[FKConstraint], max_depth: int = 4) -> list[FK
     for table in sorted(edges):
         firsts = sorted(edges[table], key=lambda x: x.constraint_name)
         routes = [(fk, _routes(fk, edges, max_depth)) for fk in firsts]
+        walks: dict[_Route, _Symbols] = {}
+
+        def walked(route: _Route) -> _Symbols:
+            if route not in walks:
+                walks[route] = _walk(route, table, by_name, edges, not_null, keys)
+            return walks[route]
+
         found: dict[str, FKDiamond] = {}
         for i, (fk_a, routes_a) in enumerate(routes):
             for fk_b, routes_b in routes[i + 1 :]:
                 if _tied(fk_a, fk_b, firsts):
                     continue
                 for meets_at in sorted(routes_a.keys() & routes_b.keys()):
-                    a, b = routes_a[meets_at], routes_b[meets_at]
-                    if set(a.tables) & set(b.tables):
-                        continue  # they met earlier: that table is the diamond
-                    current = found.get(meets_at)
-                    if current is None or len(a.constraints) + len(b.constraints) < len(current.path_1) + len(
-                        current.path_2
+                    for a, b in sorted(
+                        ((a, b) for a in routes_a[meets_at] for b in routes_b[meets_at]),
+                        key=lambda pair: len(pair[0].constraints) + len(pair[1].constraints),
                     ):
-                        found[meets_at] = FKDiamond(table, meets_at, a.constraints, b.constraints)
+                        if set(a.tables) & set(b.tables):
+                            continue  # they met earlier: that table is the diamond
+                        if _tied_at(walked(a), walked(b), keys[meets_at]):
+                            continue
+                        current = found.get(meets_at)
+                        if current is None or len(a.constraints) + len(b.constraints) < len(current.path_1) + len(
+                            current.path_2
+                        ):
+                            found[meets_at] = FKDiamond(table, meets_at, a.constraints, b.constraints)
+                        break  # the shortest untied pair of these two first constraints
         diamonds.extend(found[k] for k in sorted(found))
     return diamonds
 
