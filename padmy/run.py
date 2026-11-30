@@ -176,14 +176,15 @@ def fk_diamonds_main(
     """
     Exits 1 when a pair is found that the ignore file does not list
     """
-    from padmy.db import FKConstraint, load_foreign_keys
+    from padmy.db import FKConstraint, load_foreign_keys, load_not_null_columns
     from padmy.fk_diamonds import find_fk_diamonds, parse_ignore
 
-    async def _load() -> list[FKConstraint]:
+    async def _load() -> tuple[list[FKConstraint], dict[str, set[str]]]:
         async with pg_infos.get_pool(db_name) as pool, pool.acquire() as conn:
-            return await load_foreign_keys(conn, schemas)
+            return await load_foreign_keys(conn, schemas), await load_not_null_columns(conn, schemas)
 
-    diamonds = find_fk_diamonds(asyncio.run(_load()), max_depth=max_depth)
+    fks, not_null = asyncio.run(_load())
+    diamonds = find_fk_diamonds(fks, max_depth=max_depth, not_null=not_null)
     if write_ignore is not None:
         Path(write_ignore).write_text("".join(f"{d.key}\n" for d in diamonds))
         CONSOLE.print(f"{len(diamonds)} pair(s) written to {write_ignore}")

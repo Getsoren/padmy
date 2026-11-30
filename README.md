@@ -319,12 +319,19 @@ If differences are found, the command will output the differences between the tw
 
 ## 6. Finding FK diamonds
 
-Two foreign-key paths that leave one table and meet at another can point to two different rows of it, unless a
-column (`tenant_id`…) is part of both first constraints, or one constraint into the first table of either path holds
-a column of each (`(line_id, order_id)` into `lines`), or a column copied into a constraint on each side pins both
-second hops to the same row (`order_id` in `(invoice_id, order_id)` into `invoices` and in `(shipment_id, order_id)`
-into `shipments`, both reaching `orders.id`). Any other tie through a chain of
-constraints is not followed. `fk-diamonds` lists those pairs, the first meeting point only:
+Two foreign-key paths that leave one table and meet at another can point to two different rows of it. They are tied
+when:
+
+- a column (`tenant_id`…) is part of both first constraints;
+- one constraint into the first table of either path holds a column of each (`(line_id, order_id)` into `lines`);
+- or, on every route between the two tables, both paths carry the same source column onto a whole key of the meeting
+  table. A column travels through the path's foreign keys and through the constraints pinning the same row as them:
+  `order_id` in `(invoice_id, order_id)` into `invoices` and in `(shipment_id, order_id)` into `shipments`, both
+  reaching `orders.id`. Such a constraint counts only when its extra columns are `NOT NULL`, as a composite foreign key
+  holding a NULL is not checked.
+
+A tie through a constraint off both paths is not followed. `fk-diamonds` lists the untied pairs, the first meeting
+point only:
 
 ```bash
 uvx padmy fk-diamonds --db app --schemas public billing

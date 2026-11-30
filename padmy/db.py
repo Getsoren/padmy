@@ -265,6 +265,26 @@ async def load_primary_keys(conn: PgConnection, schemas: list[str]):
     return [PKConstraint(**x) for x in data]
 
 
+NOT_NULL_COLUMNS_QUERY = """
+SELECT n.nspname AS schema, c.relname AS table, array_agg(a.attname::TEXT) AS columns
+FROM pg_catalog.pg_attribute a
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE a.attnotnull
+  AND a.attnum > 0
+  AND NOT a.attisdropped
+  AND c.relkind IN ('r', 'p')
+  AND n.nspname = ANY ($1::TEXT[])
+GROUP BY n.nspname, c.relname
+"""
+
+
+async def load_not_null_columns(conn: PgConnection, schemas: list[str]) -> dict[str, set[str]]:
+    """The NOT NULL columns of each table, keyed `schema.table`."""
+    data = await conn.fetch(NOT_NULL_COLUMNS_QUERY, schemas)
+    return {_get_full_name(x["schema"], x["table"]): set(x["columns"]) for x in data}
+
+
 # format_type gives a valid SQL type expression (composite types, arrays, varchar(n), ...),
 # unlike information_schema.columns.data_type which yields literals like 'USER-DEFINED'
 GET_COLUMNS_TYPE_QUERY = """
