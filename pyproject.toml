@@ -45,10 +45,10 @@ anonymize = [
 dev = [
     "pytest >=9.0.1,<10.0.0",
     "pytest-cov >=7.0.0,<8.0.0",
-    "pyright >=1.1.407,<2.0.0",
+    "ty >=1.0.0",
     "ruff >=0.14.5,<0.15.0",
     "deepdiff >=8.6.1,<9",
-    "tracktolib >=0.46.0,<2.0.0",
+    "tracktolib >=1.4.1,<2.0.0",
     "psycopg >=3.2.12,<4.0.0",
     "pre-commit>=4.4.0",
 ]
@@ -88,13 +88,11 @@ testpaths = [
 ]
 python_files = "*.py"
 
-[tool.pyright]
+[tool.ty.src]
 include = ["padmy", "tests"]
-exclude = []
 
-pythonVersion = "3.14"
-pythonPlatform = "Linux"
-useLibraryCodeForTypes = true
+[tool.ty.environment]
+python-version = "3.14"
 
 
 [tool.commitizen]

@@ -38,7 +38,7 @@ def get_directed_edges(g: nx.DiGraph) -> list[DirectedElement]:
     directed_edges: list[DirectedElement] = [
         {"data": {"id": f"{src}{tgt}", "source": src, "target": tgt}} for src, tgt in g.edges
     ]
-    node_elems: list[DirectedElement] = [{"data": {"id": k, **v}} for k, v in g.nodes.data()]  # type: ignore
+    node_elems: list[DirectedElement] = [{"data": {"id": k, **v}} for k, v in g.nodes.data()]
     return node_elems + directed_edges
 
 
@@ -147,4 +147,4 @@ def run_simple_app(db: Database, port: int = 5555):
     def _on_press_edge(data):
         return json.dumps(data, indent=2)
 
-    app.run(port=port)  # type: ignore
+    app.run(port=port)
