@@ -1,6 +1,6 @@
 import textwrap
 from contextlib import nullcontext
-from typing import LiteralString
+from typing import Any, LiteralString, cast
 
 import asyncpg
 import pytest
@@ -278,7 +278,7 @@ def test_get_fake_value_unknown_type_raises(faker):
     from padmy.anonymize.anonymize import _get_fake_value
 
     with pytest.raises(ValueError, match="unimplemented field type"):
-        _get_fake_value(faker, "DOES_NOT_EXIST")  # type: ignore[arg-type]
+        _get_fake_value(faker, cast(Any, "DOES_NOT_EXIST"))
 
 
 @pytest.mark.usefixtures("add_table_1_data")

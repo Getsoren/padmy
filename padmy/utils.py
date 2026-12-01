@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from functools import partial
 from importlib import reload
 from pathlib import Path
-from typing import Sequence, AsyncGenerator, AsyncIterator, Callable, TypeVar, cast, Literal
+from typing import Sequence, AsyncGenerator, Callable, TypeVar, cast, Literal
 
 import asyncpg
 from asyncpg import Connection
@@ -579,7 +579,7 @@ class PGConnectionInfo:
             await conn.close()
 
     @contextlib.asynccontextmanager
-    async def get_pool(self, database: str | None = None, timeout: int = 5) -> AsyncIterator[asyncpg.Pool]:
+    async def get_pool(self, database: str | None = None, timeout: int = 5) -> AsyncGenerator[asyncpg.Pool]:
         if database is not None:
             _database = database
         else:

@@ -51,7 +51,7 @@ jobs:
           uv run ruff check padmy tests
           uv run ruff format --check padmy tests
       - name: Type check
-        run: uv run pyright
+        run: uv run ty check
       - name: Tests
         env:
           PGHOST: 127.0.0.1
