@@ -385,35 +385,40 @@ async def sample_database(
                     progress.update(task1, advance=1)
 
     if reset_sequences:
-        schemas = sorted({x.schema for x in db.tables if not x.ignore})
-        await reset_table_sequences(target_conn, schemas)
+        tables = [f"{x.schema}.{x.table}" for x in db.tables if not x.ignore]
+        await reset_table_sequences(target_conn, tables)
 
 
 _OWNED_SEQUENCES_QUERY = """
-SELECT format('%I.%I', sn.nspname, s.relname) AS seq,
-       format('%I.%I', tn.nspname, t.relname) AS tbl,
-       quote_ident(a.attname)                 AS col,
-       ps.seqmin                              AS min_value
+SELECT s.oid::regclass::text   AS seq,
+       t.oid::regclass::text   AS tbl,
+       quote_ident(a.attname)  AS col,
+       ps.seqstart             AS start_value,
+       ps.seqmax               AS max_value
 FROM pg_class s
          JOIN pg_sequence ps ON ps.seqrelid = s.oid
-         JOIN pg_namespace sn ON sn.oid = s.relnamespace
-         JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+         JOIN pg_depend d ON d.objid = s.oid
+    AND d.classid = 'pg_class'::regclass
+    AND d.refclassid = 'pg_class'::regclass
+    AND d.deptype IN ('a', 'i')
          JOIN pg_class t ON t.oid = d.refobjid
          JOIN pg_namespace tn ON tn.oid = t.relnamespace
          JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
 WHERE s.relkind = 'S'
   AND ps.seqincrement > 0
-  AND tn.nspname = ANY ($1::text[])
+  AND a.atttypid IN ('int2'::regtype, 'int4'::regtype, 'int8'::regtype)
+  AND format('%s.%s', tn.nspname, t.relname) = ANY ($1::text[])
 """
 
 
-async def reset_table_sequences(conn: asyncpg.Connection, schemas: list[str]) -> None:
-    """Set every serial/identity sequence of `schemas` to follow the max value of its column."""
-    for row in await conn.fetch(_OWNED_SEQUENCES_QUERY, schemas):
+async def reset_table_sequences(conn: asyncpg.Connection, tables: list[str]) -> None:
+    """Move the serial/identity sequences of `tables` (``schema.table``) past their column's max value."""
+    for row in await conn.fetch(_OWNED_SEQUENCES_QUERY, tables):
         seq, tbl, col = row["seq"], row["tbl"], row["col"]
-        logs.debug(f"Resetting sequence {seq}")
-        await conn.execute(
-            f"SELECT setval($1::regclass, GREATEST((SELECT max({col}) FROM {tbl}) + 1, $2), false)",
-            seq,
-            row["min_value"],
-        )
+        max_id = await conn.fetchval(f"SELECT max({col}) FROM {tbl}")
+        logs.debug(f"Resetting sequence {seq} (max {max_id})")
+        if max_id is None or max_id < row["start_value"]:
+            await conn.execute("SELECT setval($1::regclass, $2, false)", seq, row["start_value"])
+        else:
+            # is_called=true keeps the increment stride and cannot overflow at max_value
+            await conn.execute("SELECT setval($1::regclass, $2, true)", seq, min(max_id, row["max_value"]))
