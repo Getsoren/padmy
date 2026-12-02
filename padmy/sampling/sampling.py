@@ -315,6 +315,8 @@ async def sample_database(
     # Transfer using COPY. Set to False to fall back to chunked inserts
     # with ON CONFLICT DO NOTHING (eg. if the target tables are not empty)
     use_copy: bool = True,
+    # Move serial/identity sequences past the copied ids
+    reset_sequences: bool = True,
 ):
     """
     From top table to bottom
@@ -381,3 +383,42 @@ async def sample_database(
                             if task2 is not None:
                                 progress.update(task2, advance=chunk_size)
                     progress.update(task1, advance=1)
+
+    if reset_sequences:
+        tables = [f"{x.schema}.{x.table}" for x in db.tables if not x.ignore]
+        await reset_table_sequences(target_conn, tables)
+
+
+_OWNED_SEQUENCES_QUERY = """
+SELECT s.oid::regclass::text   AS seq,
+       t.oid::regclass::text   AS tbl,
+       quote_ident(a.attname)  AS col,
+       ps.seqstart             AS start_value,
+       ps.seqmax               AS max_value
+FROM pg_class s
+         JOIN pg_sequence ps ON ps.seqrelid = s.oid
+         JOIN pg_depend d ON d.objid = s.oid
+    AND d.classid = 'pg_class'::regclass
+    AND d.refclassid = 'pg_class'::regclass
+    AND d.deptype IN ('a', 'i')
+         JOIN pg_class t ON t.oid = d.refobjid
+         JOIN pg_namespace tn ON tn.oid = t.relnamespace
+         JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+WHERE s.relkind = 'S'
+  AND ps.seqincrement > 0
+  AND a.atttypid IN ('int2'::regtype, 'int4'::regtype, 'int8'::regtype)
+  AND format('%s.%s', tn.nspname, t.relname) = ANY ($1::text[])
+"""
+
+
+async def reset_table_sequences(conn: asyncpg.Connection, tables: list[str]) -> None:
+    """Move the serial/identity sequences of `tables` (``schema.table``) past their column's max value."""
+    for row in await conn.fetch(_OWNED_SEQUENCES_QUERY, tables):
+        seq, tbl, col = row["seq"], row["tbl"], row["col"]
+        max_id = await conn.fetchval(f"SELECT max({col}) FROM {tbl}")
+        logs.debug(f"Resetting sequence {seq} (max {max_id})")
+        if max_id is None or max_id < row["start_value"]:
+            await conn.execute("SELECT setval($1::regclass, $2, false)", seq, row["start_value"])
+        else:
+            # is_called=true keeps the increment stride and cannot overflow at max_value
+            await conn.execute("SELECT setval($1::regclass, $2, true)", seq, min(max_id, row["max_value"]))

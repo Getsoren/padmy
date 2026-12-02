@@ -73,6 +73,9 @@ async def sample_main(
     pg_from_info: PGConnectionInfo = Derived(get_pg_infos_from("from")),
     pg_to_info: PGConnectionInfo = Derived(get_pg_infos_from("to")),
     progress: bool = Option(False, "--progress", help="Show sampling progress"),
+    no_reset_sequences: bool = Option(
+        False, "--no-reset-sequences", help="Keep serial/identity sequences as they are after sampling"
+    ),
 ):
     """
     Create a copy of a given database and inserts a sample to a new database
@@ -109,7 +112,7 @@ async def sample_main(
 
     async with pg_from_info.get_conn(database=from_db) as conn:
         async with pg_to_info.get_conn(database=to_db) as target_conn:
-            await sample_database(conn, target_conn, db, show_progress=progress)
+            await sample_database(conn, target_conn, db, show_progress=progress, reset_sequences=not no_reset_sequences)
 
     # Explore target database
     new_db = await get_explored_db(pg_to_info, to_db, _schemas)
