@@ -1,6 +1,6 @@
 [project]
 name = "padmy"
-version = "0.34.2"
+version = "0.35.0"
 authors = [
     { email = "julien@getsoren.ai" }
 ]
@@ -97,7 +97,7 @@ python-version = "3.14"
 
 [tool.commitizen]
 name = "cz_conventional_commits"
-version = "0.34.2"
+version = "0.35.0"
 tag_format = "$version"
 version_files = [
     "pyproject.toml:version"
