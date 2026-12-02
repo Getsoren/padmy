@@ -396,34 +396,40 @@ def test_create_tmp_tables(
 
 
 @pytest.mark.parametrize(
-    "patch_scenario, sampled_table, use_copy, expected",
+    "patch_scenario, sampled_table, use_copy, reset_sequences, expected, expected_next_ids",
     [
         pytest.param(
             "setup_2_simple_tables",
             "table_1",
             True,
+            True,
             {"tmptest.table_1": [{"id": 0, "foo": "foo-0"}], "tmptest.table_2": [{"id": 0, "table_1_id": 0}]},
+            {"tmptest.table_1": 1, "tmptest.table_2": 1},
             id="serial ids, copy",
         ),
         pytest.param(
             "setup_identity_unique_tables",
             "table_5",
             True,
+            True,
             {
                 "tmptest.table_5": [{"id": 100, "foo": "foo-0"}],
                 "tmptest.table_6": [{"id": 0, "table_5_id": 100}],
             },
+            {"tmptest.table_5": 101, "tmptest.table_6": 1},
             id="identity always ids kept, copy",
         ),
         pytest.param(
             "setup_identity_unique_tables",
             "table_5",
             False,
+            False,
             {
                 "tmptest.table_5": [{"id": 100, "foo": "foo-0"}],
                 "tmptest.table_6": [{"id": 0, "table_5_id": 100}],
             },
-            id="identity always ids kept, insert",
+            {"tmptest.table_5": 1, "tmptest.table_6": 1},
+            id="identity always ids kept, insert, sequences untouched",
         ),
     ],
 )
@@ -435,7 +441,9 @@ def test_sample_database_simple(
     patch_scenario,
     sampled_table,
     use_copy,
+    reset_sequences,
     expected: dict[LiteralString, list[dict]],
+    expected_next_ids: dict[LiteralString, int],
     request: pytest.FixtureRequest,
 ):
     request.getfixturevalue(patch_scenario)
@@ -465,6 +473,7 @@ def test_sample_database_simple(
                 db=db,
                 no_trigger=False,
                 use_copy=use_copy,
+                reset_sequences=reset_sequences,
             )
         finally:
             await asyncio.wait_for(conn.close(), timeout=1)
@@ -474,6 +483,11 @@ def test_sample_database_simple(
 
     data = {_table: fetch_all(sample_engine, f"SELECT * FROM {_table} ORDER BY id") for _table in expected}
     assert_equals(data, expected)
+    next_ids = {
+        _table: fetch_all(sample_engine, f"SELECT nextval(pg_get_serial_sequence('{_table}', 'id')) AS id")[0]["id"]
+        for _table in expected_next_ids
+    }
+    assert next_ids == expected_next_ids
 
 
 @pytest.mark.usefixtures(

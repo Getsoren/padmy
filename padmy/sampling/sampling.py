@@ -315,6 +315,8 @@ async def sample_database(
     # Transfer using COPY. Set to False to fall back to chunked inserts
     # with ON CONFLICT DO NOTHING (eg. if the target tables are not empty)
     use_copy: bool = True,
+    # Move serial/identity sequences past the copied ids
+    reset_sequences: bool = True,
 ):
     """
     From top table to bottom
@@ -381,3 +383,37 @@ async def sample_database(
                             if task2 is not None:
                                 progress.update(task2, advance=chunk_size)
                     progress.update(task1, advance=1)
+
+    if reset_sequences:
+        schemas = sorted({x.schema for x in db.tables if not x.ignore})
+        await reset_table_sequences(target_conn, schemas)
+
+
+_OWNED_SEQUENCES_QUERY = """
+SELECT format('%I.%I', sn.nspname, s.relname) AS seq,
+       format('%I.%I', tn.nspname, t.relname) AS tbl,
+       quote_ident(a.attname)                 AS col,
+       ps.seqmin                              AS min_value
+FROM pg_class s
+         JOIN pg_sequence ps ON ps.seqrelid = s.oid
+         JOIN pg_namespace sn ON sn.oid = s.relnamespace
+         JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+         JOIN pg_class t ON t.oid = d.refobjid
+         JOIN pg_namespace tn ON tn.oid = t.relnamespace
+         JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+WHERE s.relkind = 'S'
+  AND ps.seqincrement > 0
+  AND tn.nspname = ANY ($1::text[])
+"""
+
+
+async def reset_table_sequences(conn: asyncpg.Connection, schemas: list[str]) -> None:
+    """Set every serial/identity sequence of `schemas` to follow the max value of its column."""
+    for row in await conn.fetch(_OWNED_SEQUENCES_QUERY, schemas):
+        seq, tbl, col = row["seq"], row["tbl"], row["col"]
+        logs.debug(f"Resetting sequence {seq}")
+        await conn.execute(
+            f"SELECT setval($1::regclass, GREATEST((SELECT max({col}) FROM {tbl}) + 1, $2), false)",
+            seq,
+            row["min_value"],
+        )
